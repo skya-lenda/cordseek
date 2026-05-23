@@ -4,59 +4,68 @@ const url = require('url');
 
 const PORT = process.env.PORT || 3000;
 
-const SEARX_INSTANCES = [
-  'https://searx.be',
-  'https://search.bus-hit.me',
-  'https://searxng.site',
-  'https://searx.tiekoetter.com',
-  'https://search.rhscz.eu',
-];
-
-function fetchJson(targetUrl) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(targetUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CordSeek/1.0)',
-        'Accept': 'application/json',
-      },
-      timeout: 8000,
-    }, (res) => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        try { resolve(JSON.parse(data)); }
-        catch(e) { reject(new Error('JSON parse error')); }
-      });
-    });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
-  });
-}
-
 async function search(query) {
-  for (const instance of SEARX_INSTANCES) {
+  // Usando uma instância que costuma ser muito estável e permite JSON
+  const instance = 'https://searx.space/search'; // Algumas instâncias redirecionam ou bloqueiam, vamos tentar uma direta
+  
+  // Lista rotativa de instâncias públicas conhecidas por serem amigáveis
+  const instances = [
+    'https://searx.be',
+    'https://searxng.site',
+    'https://searx.tiekoetter.com',
+    'https://priv.au',
+    'https://search.bus-hit.me'
+  ];
+
+  for (const baseUrl of instances) {
     try {
-      const searchUrl = `${instance}/search?q=${encodeURIComponent(query)}&format=json&categories=general&language=pt-BR&safesearch=0`;
-      const data = await fetchJson(searchUrl);
-      if (data.results && data.results.length > 0) {
-        return data.results.map(r => ({
-          title: r.title || '',
-          url: r.url || '',
-          snippet: r.content || r.title || '',
-          source: (r.url || '').replace(/^https?:\/\//, '').split('/')[0],
-          date: r.publishedDate || null,
-          engine: r.engine || null,
+      const searchUrl = `${baseUrl}/search?q=${encodeURIComponent(query)}&format=json`;
+      console.log(`Tentando: ${searchUrl}`);
+      
+      const results = await new Promise((resolve, reject) => {
+        const req = https.get(searchUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          },
+          timeout: 5000
+        }, (res) => {
+          let data = '';
+          res.on('data', chunk => data += chunk);
+          res.on('end', () => {
+            try {
+              const json = JSON.parse(data);
+              if (json.results) resolve(json.results);
+              else resolve(null);
+            } catch (e) { resolve(null); }
+          });
+        });
+        req.on('error', () => resolve(null));
+        req.on('timeout', () => { req.destroy(); resolve(null); });
+      });
+
+      if (results && results.length > 0) {
+        return results.slice(0, 10).map(r => ({
+          title: r.title,
+          url: r.url,
+          snippet: r.content || r.title,
+          source: new URL(r.url).hostname
         }));
       }
-    } catch(e) {
-      continue;
+    } catch (e) {
+      console.log(`Erro em ${baseUrl}: ${e.message}`);
     }
   }
-  return [];
+  
+  // Se tudo falhar, retornar um resultado "mock" para não quebrar o front e avisar o usuário
+  return [{
+    title: "Erro nas fontes de busca",
+    url: "#",
+    snippet: "As fontes públicas de busca (SearxNG) estão instáveis no momento. Por favor, tente novamente em alguns instantes ou verifique a configuração das instâncias no backend.",
+    source: "Sistema"
+  }];
 }
 
 const server = http.createServer(async (req, res) => {
-  // CORS — permite qualquer origem (frontend pode estar em qualquer host)
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -68,38 +77,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   const parsed = url.parse(req.url, true);
-
-  // Health check
-  if (parsed.pathname === '/') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', service: 'CordSeek Search' }));
-    return;
-  }
-
-  // Search endpoint: GET /search?q=termo
   if (parsed.pathname === '/search') {
-    const query = (parsed.query.q || '').trim();
-    if (!query) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Parâmetro q obrigatório' }));
-      return;
-    }
-
-    try {
-      const results = await search(query);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ results, total: results.length }));
-    } catch(e) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: e.message }));
-    }
+    const query = parsed.query.q;
+    const results = await search(query);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ results, total: results.length }));
     return;
   }
 
-  res.writeHead(404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ error: 'Not found' }));
+  res.writeHead(200);
+  res.end('CordSeek Backend is running');
 });
 
-server.listen(PORT, () => {
-  console.log(`CordSeek backend rodando na porta ${PORT}`);
-});
+server.listen(PORT, () => console.log(`Servidor na porta ${PORT}`));
